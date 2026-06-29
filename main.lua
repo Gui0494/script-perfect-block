@@ -43,6 +43,19 @@ local CONFIG = {
 	KeyCode = Enum.KeyCode.F,
 	MobileButtonTitle = "Perfect\nBlock",
 
+	-- Animações (OPCIONAL).
+	-- Se você tiver IDs de animação, cole aqui (ex: "rbxassetid://123456").
+	-- Se deixar "", o script funciona mesmo assim, só com efeito visual.
+	BlockAnimId = "",
+	PerfectBlockAnimId = "",
+	CounterAttackAnimId = "",
+
+	-- Se true, apertar F SEMPRE faz um Perfect Block visível
+	-- (efeito + contra-ataque no inimigo mais próximo na frente),
+	-- mesmo que o jogo não informe quando o inimigo está atacando.
+	-- É isso que faz o script "fazer algo" em qualquer jogo.
+	ManualAlwaysPerfect = true,
+
 	-- Inimigos
 	EnemyTag = "Enemy",
 	EnemyFolders = { "Enemies", "NPCs", "Mobs" },
@@ -233,6 +246,64 @@ local function flashStroke()
 end
 
 --//====================================================
+--// ANIMAÇÕES (toca direto, sem precisar de sistema externo)
+--//====================================================
+
+local loadedTracks = {}
+local currentTrack = nil
+
+local function playAnimation(animId, fadeTime)
+	if not animId or animId == "" then
+		return nil
+	end
+
+	if not humanoid then
+		return nil
+	end
+
+	local animator = humanoid:FindFirstChildOfClass("Animator")
+
+	if not animator then
+		animator = Instance.new("Animator")
+		animator.Parent = humanoid
+	end
+
+	local track = loadedTracks[animId]
+
+	if not track or track.Animator ~= animator then
+		local anim = Instance.new("Animation")
+		anim.AnimationId = animId
+
+		local ok, loaded = pcall(function()
+			return animator:LoadAnimation(anim)
+		end)
+
+		if not ok or not loaded then
+			return nil
+		end
+
+		track = loaded
+		loadedTracks[animId] = track
+	end
+
+	if currentTrack and currentTrack ~= track and currentTrack.IsPlaying then
+		currentTrack:Stop(fadeTime or 0.1)
+	end
+
+	currentTrack = track
+	track:Play(fadeTime or 0.08)
+
+	return track
+end
+
+local function stopAnimations()
+	if currentTrack and currentTrack.IsPlaying then
+		currentTrack:Stop(0.12)
+	end
+	currentTrack = nil
+end
+
+--//====================================================
 --// AÇÃO PARA SISTEMA DE ANIMAÇÃO EXISTENTE
 --//====================================================
 
@@ -243,6 +314,17 @@ local function playCombatAction(actionName)
 
 	character:SetAttribute("CombatAction", actionName)
 	character:SetAttribute("CombatActionTime", workspace:GetServerTimeNow())
+
+	-- Toca a animação correspondente, se você tiver configurado um ID.
+	if actionName == "Block" then
+		playAnimation(CONFIG.BlockAnimId)
+	elseif actionName == "PerfectBlock" then
+		playAnimation(CONFIG.PerfectBlockAnimId)
+	elseif actionName == "CounterAttack" then
+		playAnimation(CONFIG.CounterAttackAnimId)
+	elseif actionName == "None" then
+		stopAnimations()
+	end
 
 	if actionName == "Block" then
 		character:SetAttribute("IsBlocking", true)
@@ -593,6 +675,34 @@ local function detectarAtaque()
 	return false, nil
 end
 
+-- Inimigo mais próximo na frente do player (usado no bloqueio manual,
+-- que funciona mesmo sem o jogo informar quando o inimigo ataca).
+local function getNearestEnemyInFront()
+	if not root then
+		return nil
+	end
+
+	local best = nil
+	local bestDistance = math.huge
+
+	for _, enemy in ipairs(getEnemies()) do
+		local enemyRoot = getRoot(enemy)
+
+		if enemyRoot then
+			local distance = distanceBetween(root, enemyRoot)
+
+			if distance <= CONFIG.DetectionRange and enemyIsInFrontOfPlayer(enemy) then
+				if distance < bestDistance then
+					best = enemy
+					bestDistance = distance
+				end
+			end
+		end
+	end
+
+	return best
+end
+
 --//====================================================
 --// EFEITO VISUAL
 --//====================================================
@@ -798,9 +908,32 @@ local function realizarBloqueioManual()
 	state.Blocking = true
 	state.PerfectActive = true
 
-	setStatus("MANUAL BLOCK")
 	playCombatAction("Block")
 	pulseUI()
+
+	-- Se ManualAlwaysPerfect estiver ligado, apertar F sempre vira um
+	-- Perfect Block visível (efeito + contra-ataque no inimigo da frente).
+	-- É isso que faz o script "fazer algo" em qualquer jogo, mesmo sem
+	-- o jogo informar quando o inimigo está atacando.
+	if CONFIG.ManualAlwaysPerfect then
+		local target = getNearestEnemyInFront()
+
+		state.LastPerfectAt = workspace:GetServerTimeNow()
+
+		setStatus("PERFECT BLOCK")
+		playCombatAction("PerfectBlock")
+		createPerfectEffect()
+		flashStroke()
+
+		if target then
+			turnCharacterToEnemy(target)
+			task.delay(CONFIG.CounterDelay, function()
+				atacarRapidamente(target)
+			end)
+		end
+	else
+		setStatus("MANUAL BLOCK")
+	end
 
 	task.delay(CONFIG.PerfectWindow, function()
 		state.PerfectActive = false
@@ -939,3 +1072,5 @@ RunService.RenderStepped:Connect(function()
 		barFill.Size = UDim2.fromScale(0, 1)
 	end
 end)
+
+print("[PerfectBlock] Script carregado. Aperte F (ou o botão no mobile) para bloquear.")
