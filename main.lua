@@ -71,10 +71,21 @@ local CONFIG = {
 	-- Perfect Block
 	AutoPerfectBlock = true,
 	AutoBlockOnlyWhenM1 = true,
-	AutoTriggerBeforeHit = 0.15,
+
+	-- Tempo do M1 do seu jogo (do início do soco até acertar).
+	-- Você disse ~0.18s a 0.23s, então 0.20s é um bom meio.
+	M1Windup = 0.20,
+
+	-- Quanto antes do soco acertar o script aciona o bloqueio.
+	-- Bloqueia um pouco antes para o impacto cair DENTRO da PerfectWindow.
+	AutoTriggerBeforeHit = 0.12,
 
 	BlockHoldTime = 0.32,
+
+	-- Janela em que o bloqueio conta como "perfeito".
+	-- Cobre toda a faixa do seu M1 (0.18-0.23s) com folga.
 	PerfectWindow = 0.22,
+
 	BlockCooldown = 0.55,
 
 	-- Contra-ataque
@@ -585,14 +596,40 @@ local function getEnemyAttackRange(enemyModel)
 	return range
 end
 
-local function getSecondsUntilHit(enemyModel)
-	local hitAt = enemyModel:GetAttribute("AttackHitAt")
+-- Guarda o instante em que vimos o M1 de cada inimigo COMEÇAR.
+-- Chaves fracas: se o inimigo some, o registro é coletado sozinho.
+local m1Tracker = setmetatable({}, { __mode = "k" })
 
-	if typeof(hitAt) ~= "number" then
-		return nil
+-- Registra/atualiza o início do M1 e devolve o instante em que começou.
+local function trackM1Start(enemyModel, isM1)
+	if isM1 then
+		if not m1Tracker[enemyModel] then
+			m1Tracker[enemyModel] = workspace:GetServerTimeNow()
+		end
+	else
+		m1Tracker[enemyModel] = nil
 	end
 
-	return hitAt - workspace:GetServerTimeNow()
+	return m1Tracker[enemyModel]
+end
+
+-- Quanto falta (em segundos) para o soco acertar.
+-- 1) Se o jogo já informa AttackHitAt, usa direto.
+-- 2) Senão, usa o início do M1 + o windup do seu jogo (M1Windup).
+local function getSecondsUntilHit(enemyModel, m1StartTime)
+	local now = workspace:GetServerTimeNow()
+
+	local hitAt = enemyModel:GetAttribute("AttackHitAt")
+
+	if typeof(hitAt) == "number" then
+		return hitAt - now
+	end
+
+	if m1StartTime then
+		return (m1StartTime + CONFIG.M1Windup) - now
+	end
+
+	return nil
 end
 
 local function getThreatScore(enemyModel)
@@ -614,6 +651,7 @@ local function getThreatScore(enemyModel)
 	end
 
 	local isM1 = enemyIsUsingM1(enemyModel)
+	local m1StartTime = trackM1Start(enemyModel, isM1)
 
 	if CONFIG.AutoBlockOnlyWhenM1 and not isM1 then
 		return nil
@@ -625,7 +663,7 @@ local function getThreatScore(enemyModel)
 		return nil
 	end
 
-	local secondsUntilHit = getSecondsUntilHit(enemyModel)
+	local secondsUntilHit = getSecondsUntilHit(enemyModel, m1StartTime)
 	local inFront = enemyIsInFrontOfPlayer(enemyModel)
 
 	local rangeScore = math.clamp(1 - distance / CONFIG.DetectionRange, 0, 1)
